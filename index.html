@@ -69,6 +69,12 @@
   table.eg th, table.eg td { padding:6px 8px; text-align:right; border-bottom:1px solid var(--grid); }
   table.eg th { color:var(--muted); font-weight:600; font-size:13px; }
   table.eg th:first-child, table.eg td:first-child { text-align:left; }
+  .zeitraum { display:flex; gap:6px; }
+  .zeitraum button { flex:1; font-weight:600; }
+  .zeitraum button.aktiv { background:var(--m); color:var(--mText); border-color:var(--m); }
+  table.eg tr.summe td { font-weight:700; }
+  @media (max-width:480px) { #seiteK table.eg { font-size:12px; } #seiteK table.eg th { font-size:11px; }
+    #seiteK table.eg th, #seiteK table.eg td { padding:5px 3px; } #seiteK table.eg td:first-child { white-space:normal; } }
   .ok { color:#2fa86b; font-weight:600; } .abw { color:var(--warn); font-weight:600; }
   table.eg tr.mon { cursor:pointer; } table.eg tr.mon td:first-child::before { content:'▸ '; color:var(--muted); }
   table.eg tr.mon.auf td:first-child::before { content:'▾ '; } table.eg tr.tag td { font-size:13px; } table.eg tr.tag td:not(.ok):not(.abw) { color:var(--muted); }
@@ -88,7 +94,26 @@
     <button data-m="strom" class="aktiv">⚡ Strom</button>
     <button data-m="gas">🔥 Gas</button>
     <button data-m="wasser">💧 Wasser</button>
+    <button data-m="kosten">💶 Kosten</button>
   </div>
+
+  <div id="seiteK" style="display:none">
+    <div class="card">
+      <div class="titel">Kosten – Übersicht</div>
+      <div class="tabWrap"><table class="eg" id="kUeber"></table></div>
+      <div class="muted" id="kHinweis" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <div class="zeitraum" id="kZeitraum">
+        <button data-z="tag">Tag</button><button data-z="woche">Woche</button><button data-z="monat" class="aktiv">Monat</button><button data-z="jahr">Jahr</button>
+      </div>
+      <div class="titel" id="kTitel" style="margin-top:10px">Kosten</div>
+      <div class="chart hoch"><canvas id="cKosten"></canvas><div class="leer">Keine Kosten in diesem Zeitraum.</div></div>
+      <div class="tabWrap"><table class="eg" id="kTab"></table></div>
+    </div>
+  </div>
+
+  <div id="seiteV">
 
   <div class="card">
     <div class="muted">Aktueller Zählerstand</div>
@@ -200,6 +225,7 @@
     </div>
     <div class="muted" id="lStatus" style="margin-top:8px;white-space:pre-line"></div>
   </div>
+  </div>
 </div>
 
 <script>
@@ -211,7 +237,7 @@ const MEDIEN = {
   gas:    { feld:'gas',    einheit:'m³',  faktor:1,    dez:2, viertelDez:3, standEinheit:'m³',  standDez:3, farbe:'#d9534f', text:'#fff' },
   wasser: { feld:'wasser', einheit:'m³',  faktor:1,    dez:3, viertelDez:3, standEinheit:'m³',  standDez:3, farbe:'#1f6fd1', text:'#fff' }
 };
-let daten = null, medium = 'strom', charts = {};
+let daten = null, medium = 'strom', seite = 'v', kZeit = 'monat', charts = {};
 
 const $ = id => document.getElementById(id);
 const leer = v => v === null || v === undefined || v === '' || (typeof v === 'number' && isNaN(v));
@@ -349,6 +375,9 @@ function viertelstunden(feld) {
 
 function anzeigen() {
   if (!daten) return;
+  $('seiteK').style.display = seite === 'k' ? 'block' : 'none';
+  $('seiteV').style.display = seite === 'k' ? 'none' : 'block';
+  if (seite === 'k') { kostenZeigen(); return; }
   const m = MEDIEN[medium];
   document.body.classList.toggle('strom', medium === 'strom');
   document.body.classList.toggle('gas', medium === 'gas');
@@ -368,8 +397,7 @@ function anzeigen() {
   const alterMin = (Date.now() - zeit) / 60000;
   $('warn').textContent = alterMin > 30 ? '⚠ Letzter Wert ist älter als ' + Math.round(alterMin) + ' Minuten – Bridge prüfen.' : '';
 
-  GT = {};
-  (daten.historie || []).forEach(h => { if (!leer(h.geteilt)) GT[h.datum] = Number(h.geteilt); });
+  gtLaden();
   const mitGT = medium === 'strom' && Object.keys(GT).length > 0;
   const gruen = '#2fa86b';
   // gestapelte Darstellung: Werte (Gesamt) → [Rest vom Lieferanten, geteilt]
@@ -856,6 +884,133 @@ function eigenZeichnen(d, ids, tage) {
   });
 }
 
+// ---------- Kosten-Seite ----------
+function gtLaden() {
+  GT = {};
+  (daten.historie || []).forEach(h => { if (!leer(h.geteilt)) GT[h.datum] = Number(h.geteilt); });
+}
+const K_MED = [['strom', 'import', '⚡ Strom', '#e6a700'], ['gas', 'gas', '🔥 Gas', '#d9534f'], ['wasser', 'wasser', '💧 Wasser', '#1f6fd1']];
+// Montag der Woche (yyyy-mm-dd) und Kalenderwoche nach ISO
+const montag = d => { const t = new Date(d + 'T12:00'); t.setDate(t.getDate() - (t.getDay() + 6) % 7); return iso(t); };
+function kw(d) {
+  const t = new Date(d + 'T12:00'); t.setDate(t.getDate() + 3 - (t.getDay() + 6) % 7);
+  const j = new Date(t.getFullYear(), 0, 4);
+  return 1 + Math.round(((t - j) / 864e5 - 3 + (j.getDay() + 6) % 7) / 7);
+}
+const ddmm = d => d.slice(8, 10) + '.' + d.slice(5, 7) + '.';
+
+function kostenZeigen() {
+  const m = { farbe:'#2fa86b', text:'#fff' };
+  document.documentElement.style.setProperty('--m', m.farbe);
+  document.documentElement.style.setProperty('--mText', m.text);
+  document.querySelector('meta[name="theme-color"]').content = m.farbe;
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('aktiv', b.dataset.m === 'kosten'));
+  document.querySelectorAll('#kZeitraum button').forEach(b => b.classList.toggle('aktiv', b.dataset.z === kZeit));
+  gtLaden();
+
+  // Kosten je Tag und Medium; Tage ohne gültigen Preis werden gezählt, nicht gerechnet
+  const kt = {}, ohnePreis = {};
+  K_MED.forEach(([med, feld]) => {
+    kt[med] = {};
+    Object.entries(tagesVerbrauch(feld)).forEach(([d, v]) => {
+      const k = kostenTag(med, d, v);
+      if (leer(k)) ohnePreis[med] = (ohnePreis[med] || 0) + 1; else kt[med][d] = k;
+    });
+  });
+  const summe = (med, von, bis) => {
+    const e = Object.entries(kt[med]).filter(([d]) => d >= von && d <= bis);
+    return e.length ? e.reduce((s2, [, v]) => s2 + v, 0) : NaN;
+  };
+  const zeile = (name, von, bis, cls) => {
+    const w = K_MED.map(([med]) => summe(med, von, bis));
+    const g = w.filter(v => !leer(v));
+    return '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + name + '</td>' + w.map(v => '<td>' + (eur(v) || '–') + '</td>').join('') +
+           '<td><b>' + (g.length ? eur(g.reduce((a, b) => a + b, 0)) : '–') + '</b></td></tr>';
+  };
+  const kopf = '<tr><th>Zeitraum</th>' + K_MED.map(x => '<th>' + x[2] + '</th>').join('') + '<th>Gesamt</th></tr>';
+
+  // Übersicht
+  const h = new Date(), hs = iso(h), gs = iso(new Date(h.getTime() - 864e5));
+  const wo = montag(hs), vwo = iso(new Date(new Date(wo + 'T12:00').getTime() - 7 * 864e5)), vwoEnde = iso(new Date(new Date(wo + 'T12:00').getTime() - 864e5));
+  const mo = hs.slice(0, 7), vm = new Date(h.getFullYear(), h.getMonth() - 1, 1);
+  const vmo = vm.getFullYear() + '-' + String(vm.getMonth() + 1).padStart(2, '0');
+  const ja = hs.slice(0, 4), vja = String(h.getFullYear() - 1);
+  $('kUeber').innerHTML = kopf +
+    zeile('Heute', hs, hs) + zeile('Gestern', gs, gs) +
+    zeile('Diese Woche', wo, hs) + zeile('Letzte Woche', vwo, vwoEnde) +
+    zeile('Dieser Monat', mo + '-01', hs) + zeile('Letzter Monat', vmo + '-01', vmo + '-31') +
+    zeile('Dieses Jahr', ja + '-01-01', hs) + zeile('Letztes Jahr', vja + '-01-01', vja + '-12-31');
+  const fehlt = K_MED.filter(([med]) => ohnePreis[med]).map(([med, , n]) => n.slice(2) + ': ' + ohnePreis[med] + ' Tage');
+  $('kHinweis').textContent = 'Jeder Tag mit dem damals gültigen Preis gerechnet, laufende Zeiträume bis heute.' +
+    (fehlt.length ? ' Ohne gültigen Preis (nicht gerechnet): ' + fehlt.join(', ') + '.' : '');
+
+  // Zeiträume für Diagramm und Tabelle
+  const alleTage = [...new Set(K_MED.flatMap(([med]) => Object.keys(kt[med])))].sort();
+  const per = [];   // { name, titel, von, bis }
+  if (alleTage.length) {
+    const erster = alleTage[0];
+    if (kZeit === 'tag') {
+      for (let i = 30; i >= 0; i--) {
+        const d = iso(new Date(h.getTime() - i * 864e5));
+        if (d < erster) continue;
+        per.push({ name: ddmm(d), titel: new Date(d + 'T12:00').toLocaleDateString('de-DE', { weekday:'short', day:'2-digit', month:'2-digit', year:'numeric' }), von: d, bis: d });
+      }
+    } else if (kZeit === 'woche') {
+      for (let i = 12; i >= 0; i--) {
+        const von = iso(new Date(new Date(wo + 'T12:00').getTime() - i * 7 * 864e5));
+        const bis = iso(new Date(new Date(von + 'T12:00').getTime() + 6 * 864e5));
+        if (bis < erster) continue;
+        per.push({ name: 'KW ' + kw(von), titel: 'KW ' + kw(von) + ' (' + ddmm(von) + '–' + ddmm(bis) + ')' + (i ? '' : ' laufend'), von, bis });
+      }
+    } else if (kZeit === 'monat') {
+      for (let i = 11; i >= 0; i--) {
+        const d = new Date(h.getFullYear(), h.getMonth() - i, 1);
+        const k = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+        if (k < erster.slice(0, 7)) continue;
+        per.push({ name: d.toLocaleDateString('de-DE', { month:'short', year:'2-digit' }),
+                   titel: d.toLocaleDateString('de-DE', { month:'long', year:'numeric' }) + (i ? '' : ' (laufend)'), von: k + '-01', bis: k + '-31' });
+      }
+    } else {
+      for (let j = Number(erster.slice(0, 4)); j <= h.getFullYear(); j++)
+        per.push({ name: String(j), titel: j + (j === h.getFullYear() ? ' (laufend)' : ''), von: j + '-01-01', bis: j + '-12-31' });
+    }
+  }
+  const wName = { tag:'pro Tag – letzte 31 Tage', woche:'pro Woche – letzte 13 Wochen', monat:'pro Monat – letzte 12 Monate', jahr:'pro Jahr' }[kZeit];
+  $('kTitel').textContent = 'Kosten ' + wName;
+  const reihen = K_MED.map(([med]) => per.map(p => { const v = summe(med, p.von, p.bis); return leer(v) ? null : +v.toFixed(2); }));
+
+  if (charts.cKosten) { charts.cKosten.destroy(); delete charts.cKosten; }
+  const hatWerte = reihen.some(r => r.some(v => v !== null));
+  $('cKosten').parentElement.classList.toggle('ohneDaten', !hatWerte);
+  if (hatWerte) {
+    charts.cKosten = new Chart($('cKosten'), {
+      type: 'bar',
+      data: { labels: per.map(p => p.name),
+              datasets: K_MED.map(([, , n, f], i) => ({ label: n.slice(2), data: reihen[i], backgroundColor: f, borderRadius: 3, maxBarThickness: 40 })) },
+      options: {
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        events: ['mousemove', 'mouseout', 'click', 'touchstart', 'touchmove'],
+        plugins: {
+          legend: { display: true, position: 'bottom', labels: { boxWidth: 12, boxHeight: 12 } },
+          tooltip: { padding: 10, bodyFont: { size: 13 },
+                     callbacks: { title: c => c.length ? per[c[0].dataIndex].titel : '',
+                                  label: c => c.raw === null ? null : c.dataset.label + ': ' + eur(c.raw),
+                                  footer: c => c.length ? 'Gesamt: ' + eur(c.reduce((s2, x) => s2 + (x.raw || 0), 0)) : '' } }
+        },
+        scales: {
+          x: { stacked: true, grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 } },
+          y: { stacked: true, beginAtZero: true, grace: '10%', ticks: { maxTicksLimit: 6, callback: v => v.toLocaleString('de-DE') + ' €' } }
+        }
+      }
+    });
+  }
+  // Tabelle: neuester Zeitraum oben, Summe unten
+  $('kTab').innerHTML = per.length ? kopf.replace('Zeitraum', { tag:'Tag', woche:'Woche', monat:'Monat', jahr:'Jahr' }[kZeit]) +
+    [...per].reverse().map(p => zeile(p.titel, p.von, p.bis)).join('') +
+    zeile('Summe', per[0].von, per[per.length - 1].bis, 'summe') : '';
+}
+
 // ---------- Vergleich HomeWizard ↔ Leneda ----------
 const vglOffen = new Set();
 function vglZeigen() {
@@ -951,7 +1106,11 @@ async function laden() {
   }
 }
 
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { medium = b.dataset.m; anzeigen(); vglZeigen(); });
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  if (b.dataset.m === 'kosten') seite = 'k'; else { seite = 'v'; medium = b.dataset.m; }
+  anzeigen(); vglZeigen();
+});
+document.querySelectorAll('#kZeitraum button').forEach(b => b.onclick = () => { kZeit = b.dataset.z; kostenZeigen(); });
 $('reload').onclick = laden;
 $('pSpeichern').onclick = preiseSpeichern;
 $('lImport').onclick = lenedaImport;
