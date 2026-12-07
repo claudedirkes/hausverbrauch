@@ -73,6 +73,13 @@
   .zeitraum button { flex:1; font-weight:600; }
   .zeitraum button.aktiv { background:var(--m); color:var(--mText); border-color:var(--m); }
   table.eg tr.summe td { font-weight:700; }
+  .vorlagen { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .vorlagen button { font-size:13px; padding:5px 8px; }
+  .vglZeile { display:grid; grid-template-columns:16px minmax(0,1fr) minmax(0,1fr); gap:8px; align-items:end; margin-top:10px; max-width:420px; }
+  .vglZeile b { padding-bottom:8px; }
+  .vglZeile label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--muted); }
+  .vglZeile input { width:100%; min-width:0; font-size:15px; padding:6px; border:1px solid var(--grid); border-radius:8px; background:var(--bg); color:var(--text); }
+  .vorlagen button.aktiv { background:var(--m); color:var(--mText); border-color:var(--m); }
   @media (max-width:480px) { #seiteK table.eg { font-size:12px; } #seiteK table.eg th { font-size:11px; }
     #seiteK table.eg th, #seiteK table.eg td { padding:5px 3px; } #seiteK table.eg td:first-child { white-space:normal; } }
   .ok { color:#2fa86b; font-weight:600; } .abw { color:var(--warn); font-weight:600; }
@@ -110,6 +117,19 @@
       <div class="titel" id="kTitel" style="margin-top:10px">Kosten</div>
       <div class="chart hoch"><canvas id="cKosten"></canvas><div class="leer">Keine Kosten in diesem Zeitraum.</div></div>
       <div class="tabWrap"><table class="eg" id="kTab"></table></div>
+    </div>
+    <div class="card">
+      <div class="titel">Zeiträume vergleichen</div>
+      <div class="muted">Vorlage wählen oder beide Zeiträume selbst einstellen. Δ = A minus B.</div>
+      <div class="vorlagen" id="kVorlagen">
+        <button data-v="mVj">Monat ↔ Vorjahr</button><button data-v="mVm">Monat ↔ Vormonat</button>
+        <button data-v="lmVj">Letzter Monat ↔ Vorjahr</button><button data-v="wVw">Woche ↔ Vorwoche</button>
+        <button data-v="jVj">Jahr ↔ Vorjahr</button>
+      </div>
+      <div class="vglZeile"><b>A</b><label>Von<input id="kAvon" type="date"></label><label>Bis<input id="kAbis" type="date"></label></div>
+      <div class="vglZeile"><b>B</b><label>Von<input id="kBvon" type="date"></label><label>Bis<input id="kBbis" type="date"></label></div>
+      <div class="tabWrap"><table class="eg" id="kVgl"></table></div>
+      <div class="muted" id="kVglHinweis" style="margin-top:8px"></div>
     </div>
   </div>
 
@@ -898,6 +918,70 @@ function kw(d) {
   return 1 + Math.round(((t - j) / 864e5 - 3 + (j.getDay() + 6) % 7) / 7);
 }
 const ddmm = d => d.slice(8, 10) + '.' + d.slice(5, 7) + '.';
+const KT = {};   // Kosten je Medium und Tag, gefüllt in kostenZeigen()
+
+// Datum um n Monate verschieben, Tag auf Monatsende begrenzen (31.03. − 1 Monat = 28./29.02.)
+function plusMonate(d, n) {
+  const [j, m, t] = d.split('-').map(Number);
+  const z = new Date(j, m - 1 + n, 1);
+  const letzter = new Date(z.getFullYear(), z.getMonth() + 1, 0).getDate();
+  return iso(new Date(z.getFullYear(), z.getMonth(), Math.min(t, letzter)));
+}
+const plusTage = (d, n) => iso(new Date(new Date(d + 'T12:00').getTime() + n * 864e5));
+let kVorlage = 'mVj';
+function vorlageSetzen(v) {
+  kVorlage = v;
+  const hs = iso(new Date()), mo = hs.slice(0, 8) + '01', wo = montag(hs);
+  const lmVon = plusMonate(mo, -1), lmBis = plusTage(mo, -1);
+  const z = {
+    mVj:  [mo, hs, plusMonate(mo, -12), plusMonate(hs, -12)],
+    mVm:  [mo, hs, lmVon, plusMonate(hs, -1) > lmBis ? lmBis : plusMonate(hs, -1)],
+    lmVj: [lmVon, lmBis, plusMonate(lmVon, -12), plusTage(plusMonate(mo, -12), -1)],
+    wVw:  [wo, hs, plusTage(wo, -7), plusTage(hs, -7)],
+    jVj:  [hs.slice(0, 4) + '-01-01', hs, plusMonate(hs.slice(0, 4) + '-01-01', -12), plusMonate(hs, -12)]
+  }[v];
+  ['kAvon', 'kAbis', 'kBvon', 'kBbis'].forEach((id, i) => $(id).value = z[i]);
+  kVergleich();
+}
+
+function kVergleich() {
+  document.querySelectorAll('#kVorlagen button').forEach(b => b.classList.toggle('aktiv', b.dataset.v === kVorlage));
+  const [av, ab, bv, bb] = ['kAvon', 'kAbis', 'kBvon', 'kBbis'].map(id => $(id).value);
+  if (!av || !ab || !bv || !bb || av > ab || bv > bb) { $('kVgl').innerHTML = '<tr><td class="muted">Zeiträume prüfen (Von ≤ Bis).</td></tr>'; $('kVglHinweis').textContent = ''; return; }
+  const laenge = (v, b) => Math.round((new Date(b + 'T12:00') - new Date(v + 'T12:00')) / 864e5) + 1;
+  const auswerten = (v, b) => {
+    const r = { tage: laenge(v, b), mitDaten: 0, w: {} };
+    const tageMit = new Set();
+    K_MED.forEach(([med]) => {
+      const e = Object.entries(KT[med] || {}).filter(([d]) => d >= v && d <= b);
+      e.forEach(([d]) => tageMit.add(d));
+      r.w[med] = e.length ? e.reduce((s2, [, x]) => s2 + x, 0) : NaN;
+    });
+    r.mitDaten = tageMit.size;
+    const g = K_MED.map(([med]) => r.w[med]).filter(x => !leer(x));
+    r.w.gesamt = g.length ? g.reduce((a2, b2) => a2 + b2, 0) : NaN;
+    r.w.schnitt = r.mitDaten ? r.w.gesamt / r.mitDaten : NaN;
+    return r;
+  };
+  const A = auswerten(av, ab), B = auswerten(bv, bb);
+  const spanne = (v, b) => v === b ? ddmm(v) + v.slice(2, 4) : ddmm(v) + v.slice(2, 4) + '–<br>' + ddmm(b) + b.slice(2, 4);
+  const zeile = (name, k, cls) => {
+    const a = A.w[k], b = B.w[k];
+    let d = a - b; if (!leer(d) && Math.abs(d) < 0.005) d = 0;
+    const pz = b ? d / b * 100 : NaN;
+    const farbe = leer(d) || d === 0 ? '' : d > 0 ? ' class="abw"' : ' class="ok"';
+    return '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + name + '</td><td>' + (eur(a) || '–') + '</td><td>' + (eur(b) || '–') + '</td>' +
+      '<td' + farbe + '>' + (leer(d) ? '–' : (d > 0 ? '+' : '') + eur(d)) + '</td>' +
+      '<td' + farbe + '>' + (leer(pz) ? '–' : (pz > 0 ? '+' : '') + fmt(d === 0 ? 0 : pz, 1) + ' %') + '</td></tr>';
+  };
+  $('kVgl').innerHTML = '<tr><th></th><th>A<br>' + spanne(av, ab) + '</th><th>B<br>' + spanne(bv, bb) + '</th><th>Δ €</th><th>Δ %</th></tr>' +
+    K_MED.map(([med, , n]) => zeile(n.slice(n.indexOf(' ') + 1), med)).join('') + zeile('Gesamt', 'gesamt', 'summe') + zeile('Ø/Tag', 'schnitt') +
+    '<tr><td>Tage</td><td>' + A.mitDaten + '/' + A.tage + '</td><td>' + B.mitDaten + '/' + B.tage + '</td><td></td><td></td></tr>';
+  const hinweise = [];
+  if (A.tage !== B.tage) hinweise.push('Die Zeiträume sind unterschiedlich lang (' + A.tage + ' / ' + B.tage + ' Tage) – „Ø pro Tag“ ist der faire Vergleich.');
+  if (A.mitDaten < A.tage || B.mitDaten < B.tage) hinweise.push('Nicht für alle Tage Daten vorhanden – Summen entsprechend unvollständig.');
+  $('kVglHinweis').textContent = hinweise.join(' ');
+}
 
 function kostenZeigen() {
   const m = { farbe:'#2fa86b', text:'#fff' };
@@ -909,7 +993,8 @@ function kostenZeigen() {
   gtLaden();
 
   // Kosten je Tag und Medium; Tage ohne gültigen Preis werden gezählt, nicht gerechnet
-  const kt = {}, ohnePreis = {};
+  const kt = KT, ohnePreis = {};
+  K_MED.forEach(([med]) => delete kt[med]);
   K_MED.forEach(([med, feld]) => {
     kt[med] = {};
     Object.entries(tagesVerbrauch(feld)).forEach(([d, v]) => {
@@ -1009,6 +1094,7 @@ function kostenZeigen() {
   $('kTab').innerHTML = per.length ? kopf.replace('Zeitraum', { tag:'Tag', woche:'Woche', monat:'Monat', jahr:'Jahr' }[kZeit]) +
     [...per].reverse().map(p => zeile(p.titel, p.von, p.bis)).join('') +
     zeile('Summe', per[0].von, per[per.length - 1].bis, 'summe') : '';
+  if (!$('kAvon').value) vorlageSetzen(kVorlage); else kVergleich();
 }
 
 // ---------- Vergleich HomeWizard ↔ Leneda ----------
@@ -1111,6 +1197,8 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   anzeigen(); vglZeigen();
 });
 document.querySelectorAll('#kZeitraum button').forEach(b => b.onclick = () => { kZeit = b.dataset.z; kostenZeigen(); });
+document.querySelectorAll('#kVorlagen button').forEach(b => b.onclick = () => vorlageSetzen(b.dataset.v));
+['kAvon', 'kAbis', 'kBvon', 'kBbis'].forEach(id => $(id).onchange = () => { kVorlage = ''; kVergleich(); });
 $('reload').onclick = laden;
 $('pSpeichern').onclick = preiseSpeichern;
 $('lImport').onclick = lenedaImport;
